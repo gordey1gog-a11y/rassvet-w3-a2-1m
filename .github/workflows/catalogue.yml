@@ -40,6 +40,23 @@ jobs:
             source/*/turn_statistics.csv
             source/*/rollcall.csv
             source/*/receipts.csv
+      - if: inputs.phase == 'catalogue'
+        uses: actions/upload-artifact@v4
+        with:
+          name: turns-${{ matrix.coin }}
+          path: source/*/turns_*.parquet
+          compression-level: 0
+          retention-days: 7
+      - if: inputs.phase == 'catalogue'
+        uses: actions/upload-artifact@v4
+        with:
+          name: compact-${{ matrix.coin }}
+          path: |
+            source/*/bars.parquet
+            source/*/features.parquet
+            source/*/settlements.parquet
+          compression-level: 0
+          retention-days: 7
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -72,6 +89,7 @@ jobs:
             catalog/*/catalogue_rollcall.csv
             catalog/*/catalogue_variants.parquet
             catalog/*/native_receipts.csv
+            catalog/*/prefix_audit.parquet
           if-no-files-found: warn
           retention-days: 7
       - if: inputs.phase == 'catalogue'
@@ -79,5 +97,24 @@ jobs:
         with:
           name: catalogue-${{ matrix.coin }}
           path: catalog/
+          compression-level: 0
+          retention-days: 7
+      - if: inputs.phase == 'catalogue'
+        run: python finish_catalogue.py "${{ matrix.coin }}"
+      - if: inputs.phase == 'catalogue'
+        uses: actions/upload-artifact@v4
+        with:
+          name: fp_tables-${{ matrix.coin }}
+          path: |
+            fingerprint/*/abnormal_counts.parquet
+            fingerprint/*/bit_dictionary.json
+            fingerprint/*/compact_prefix_audit.parquet
+            fingerprint/*/turn_hours.csv
+          retention-days: 7
+      - if: inputs.phase == 'catalogue'
+        uses: actions/upload-artifact@v4
+        with:
+          name: fingerprints-${{ matrix.coin }}
+          path: fingerprint/
           compression-level: 0
           retention-days: 7

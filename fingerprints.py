@@ -28,6 +28,8 @@ def fingerprints(symbol,source,out,f):
     def packed(arr,pos): return pa.array([r.tobytes() for r in arr[pos]],type=pa.binary(width))
     # Timestamp-linked rows recover exact raw values at t,t-1,t-3,t-10,t-30 clock minutes from the factor bank.
     counts=[]
+    count_writer=None
+    count_fields="coin threshold month cohort factor draws observed positive_z2 negative_z2".split()
     month=f.index.tz_localize(None).to_period("M")
     for path in sorted(source.glob("turns_*.parquet")):
         name=path.stem.split("_",1)[1]
@@ -60,5 +62,10 @@ def fingerprints(symbol,source,out,f):
                     totals[lab]=weights@bits
                 for k,col in enumerate(cols):
                     counts.append((symbol,name,str(period),tag,col,int(weights.sum()),int(totals["observed"][k]),int(totals["plus"][k]),int(totals["minus"][k])))
+            if counts:
+                batch=pa.Table.from_pandas(pd.DataFrame(counts,columns=count_fields),preserve_index=False)
+                if count_writer is None:count_writer=pq.ParquetWriter(out/"abnormal_counts.parquet",batch.schema,compression="zstd")
+                count_writer.write_table(batch)
+                counts.clear()
         if control_writer: control_writer.close()
-    pd.DataFrame(counts,columns="coin threshold month cohort factor draws observed positive_z2 negative_z2".split()).to_parquet(out/"abnormal_counts.parquet",index=False,compression="zstd")
+    if count_writer:count_writer.close()

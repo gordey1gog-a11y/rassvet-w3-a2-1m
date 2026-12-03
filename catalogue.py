@@ -18,7 +18,14 @@ def calculate(symbol,source):
     b=pd.read_parquet(source/"bars.parquet")
     assert b.index.as_unit("ms").asi8.max()<=SEAL
     rates=pd.read_parquet(source/"settlements.parquet")
-    b["funding_rate"]=rates.rate.reindex(b.index,method="ffill",tolerance=pd.Timedelta(hours=8,minutes=1)) if len(rates) else np.nan
+    b["funding_rate"]=np.nan
+    if len(rates):
+        previous=rates.index.get_indexer(b.index,method="pad")
+        rows=np.maximum(previous,0)
+        age=b.index.as_unit("ms").asi8-rates.index.as_unit("ms").asi8[rows]
+        # Only the interval already published with the previous settlement is observable.
+        interval=rates.interval_hours.to_numpy(dtype=float)[rows]*3600000
+        b["funding_rate"]=np.where((previous>=0)&(age>=0)&(age<interval),rates.rate.to_numpy()[rows],np.nan)
     receipts=[]
     for kind,name in (("markPriceKlines","mark_price"),("indexPriceKlines","index_price")):
         x=load(symbol,kind,receipts)
@@ -34,31 +41,38 @@ def calculate(symbol,source):
         else: series=load(leader,"klines",receipts).close
         series.index=series.index+pd.Timedelta(milliseconds=1)
         context[leader[:3].lower()]=series
+    b=b.loc[b[list(study_features.REQUIRED)].notna().all(axis=1)]
     b.index=b.index+pd.Timedelta(milliseconds=1)
     # This boundary is used only inside the legacy calendar implementation. All native joins
     # above used the physical close. No native observation from the extra millisecond is visible.
     f=study_fast.feature_frame
     env=f.__globals__["_segment"].__globals__
     old=env["_Output"]
-    stats=[]; variant_rows=[]; group_id=0
+    required=set(Path("registry_ids.txt").read_text(encoding="utf-8-sig").splitlines())
+    stats=[]; variant_rows=[]; checks=[]; group_id=0
+    import hashlib
+    rng=np.random.default_rng(int.from_bytes(hashlib.sha256(symbol.encode()).digest()[:8],"big"))
+    chosen=set(b.index[rng.choice(len(b),min(2,len(b)),replace=False)])
+    expected={ts:{} for ts in chosen}
     class StreamingOutput(old):
         def __init__(self,tf,index,sampled):
             super().__init__(tf,index,sampled)
             self.families={}; self.first={}; self.selected={}; self.cols={}
         def add(self,family,params,value,ref=None,note=None):
             key=f"F_1m__{family}__{params}"
-            self.meta[key]={"family":family,"definition_ref":ref or "F-"+family.replace("_","-")}
+            source_id=key
+            if source_id in self.meta: raise ValueError(f"duplicate catalogue source {source_id}")
+            self.meta[source_id]={"family":family,"definition_ref":ref or "F-"+family.replace("_","-")}
             if not isinstance(value,pd.Series): value=pd.Series(value,index=self.index)
             if family=="CVD":
                 d=(2*block.taker_buy_volume-block.volume)
                 value=d.rolling(30,min_periods=30).sum()
                 key="F_1m__CVD__trailing30_base"
-            if family=="SWING_LOW_LINE":
-                # Explicit confirmed-only support line, with no backfilled pivot history.
-                value=confirmed_low
-                key="F_1m__SWING_LOW_LINE__last_confirmed_60bp"
+            # The pinned swing-state emits the projected line from its two most recent
+            # confirmed lows. Keep every threshold and independently recompute the prefixes.
             a=value.reindex(self.sampled).to_numpy(dtype=np.float32,na_value=np.nan,copy=True)
             valid=np.isfinite(a); a[~valid]=np.nan
+            for ts,ix in audit_positions: expected[ts][source_id]=float(a[ix])
             if family not in self.families:
                 self.families[family]=np.packbits(valid); self.first[family]=key
             else: self.families[family]|=np.packbits(valid)
@@ -78,12 +92,7 @@ def calculate(symbol,source):
             actual=(block.index-pd.Timedelta(milliseconds=1)).as_unit("ms").asi8
             years=(block.index-pd.Timedelta(milliseconds=1)).year
             year_masks=[(int(y),years==y) for y in np.unique(years)]
-            close=block.close.to_numpy()
-            from turns import scan
-            p,j,d,_=scan(close,actual,np.full(len(block),.006))
-            confirmed_low=pd.Series(np.nan,index=block.index)
-            confirmed_low.iloc[j[d==1]]=close[p[d==1]]
-            confirmed_low=confirmed_low.ffill()
+            audit_positions=[(ts,block.index.get_loc(ts)) for ts in chosen if ts in block.index]
             pq.write_table(pa.table({"close_time":actual}),out/f"index_{group_id:04d}.parquet",compression="zstd")
             profiles=[]
             class Collect(StreamingOutput):
@@ -91,6 +100,19 @@ def calculate(symbol,source):
                     super().__init__(*args); profiles.append(self)
             env["_Output"]=Collect
             env["_segment"](block,"1m",context,block.index)
+            absent=required-set(profiles[0].meta)
+            if absent: raise ValueError(f"Missing registry IDs: {sorted(absent)[:10]}")
+            env["_Output"]=old
+            for ts,ix in audit_positions:
+                prefix=block.iloc[:ix+1].copy()
+                ctx={key:value.loc[:ts] for key,value in context.items()}
+                check,_=env["_segment"](prefix,"1m",ctx,pd.DatetimeIndex([ts]))
+                for key,ex in expected[ts].items():
+                    if "__CVD__" in key:
+                        rb=prefix.iloc[-30:]
+                        val=np.float32((2*rb.taker_buy_volume-rb.volume).sum()) if len(rb)==30 else np.nan
+                    else: val=float(check[key].iloc[0])
+                    checks.append((symbol,int((ts-pd.Timedelta(milliseconds=1)).value//1000000),key,ex,val,bool((np.isnan(ex) and np.isnan(val)) or ex==val)))
             for family,packed in profiles[0].families.items():
                 valid=np.unpackbits(packed,count=len(actual)).astype(bool)
                 for year,mask in year_masks:
@@ -104,6 +126,7 @@ def calculate(symbol,source):
     q["status"]=np.select([q.rows_available==0,q.rows_available==q.bar_count],["EMPTY","OK"],default="PARTIAL")
     q.to_csv(out/"catalogue_rollcall.csv",index=False)
     pd.DataFrame(variant_rows,columns="coin block family feature_id year bar_count rows_available first_ts last_ts".split()).to_parquet(out/"catalogue_variants.parquet",index=False)
+    pd.DataFrame(checks,columns="coin signal_ts feature_id full_value prefix_value exact_match".split()).to_parquet(out/"prefix_audit.parquet",index=False)
     pd.DataFrame(receipts,columns="coin dataset period rows source sha256".split()).to_csv(out/"native_receipts.csv",index=False)
 if __name__=="__main__":
     symbol=sys.argv[1]
