@@ -66,13 +66,23 @@ def replay_branches(symbol,b,f,rates,out,mark,legs):
             df["funding_basis"]="settled_rate_times_last_closed_minute_mark"
             df["exit_config"]=exit_id
             df["calendar_day"]=idx[p].strftime("%Y-%m-%d")
-            df["win"]=df.net_bp.gt(0).where(df.net_bp.notna());df["win_bp"]=df.net_bp.where(df.net_bp>0);df["loss_bp"]=df.net_bp.where(df.net_bp<=0)
-            for day,g in df.groupby("calendar_day"):
-                complete=g.dropna(subset=["net_bp"])
-                stats.append([symbol,label,exit_id,day,len(g),len(complete),complete.gross_bp.sum(),complete.net_bp.sum(),complete.win.sum(),complete.win_bp.sum(),complete.loss_bp.sum(),complete.holding_min.sum(),complete.capture_pct.sum(),complete.capture_pct.count()])
+            paired=df.net_bp.notna()
+            agg=pd.DataFrame({"day":df.calendar_day,"gross_sum":df.gross_bp.where(paired),
+                              "net_sum":df.net_bp,"wins":df.net_bp.gt(0).astype("int64"),
+                              "win_bp_sum":df.net_bp.clip(lower=0),"loss_bp_sum":df.net_bp.clip(upper=0),
+                              "holding_sum":df.holding_min.where(paired),"capture_sum":df.capture_pct.where(paired),
+                              "capture_n":(df.capture_pct.notna()&paired).astype("int64"),
+                              "n_gross":np.ones(len(df),dtype="int64"),"n_net":paired.astype("int64")})
+            daily_group=agg.groupby("day",as_index=False).sum()
+            daily_group["coin"]=symbol; daily_group["situation"]=label; daily_group["exit_id"]=exit_id
+            stats.append(daily_group)
             folder=out/"trades"/label;folder.mkdir(parents=True,exist_ok=True)
-            df.drop(columns=["calendar_day","win","win_bp","loss_bp"]).to_parquet(folder/f"{exit_id}.parquet",index=False,compression="zstd")
-    daily=pd.DataFrame(stats,columns="coin situation exit_id day n_gross n_net gross_sum net_sum wins win_bp_sum loss_bp_sum holding_sum capture_sum capture_n".split())
+            df.drop(columns=["calendar_day"]).to_parquet(folder/f"{exit_id}.parquet",index=False,compression="zstd")
+    fields="coin situation exit_id day n_gross n_net gross_sum net_sum wins win_bp_sum loss_bp_sum holding_sum capture_sum capture_n".split()
+    daily=pd.concat(stats,ignore_index=True)[fields] if stats else pd.DataFrame(columns=fields)
+    if len(daily):
+        daily["wins"]=daily.wins.astype("int64")
+        assert daily.wins.between(0,daily.n_net).all()
     daily.to_parquet(out/"daily.parquet",index=False)
     totals=daily.groupby(["coin","situation","exit_id"],as_index=False)[["n_gross","n_net","gross_sum","net_sum","wins","win_bp_sum","loss_bp_sum","holding_sum","capture_sum","capture_n"]].sum()
     totals.to_csv(out/"totals.csv",index=False)
