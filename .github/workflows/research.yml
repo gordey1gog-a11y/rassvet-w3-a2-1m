@@ -1,0 +1,37 @@
+name: Sealed one-minute research
+on:
+  workflow_dispatch:
+    inputs:
+      symbols:
+        required: true
+        type: string
+      slots:
+        required: true
+        type: string
+jobs:
+  coin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.slots) }}
+      matrix:
+        symbol: ${{ fromJSON(inputs.symbols) }}
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install 'numpy<2.3' 'pandas>=2.2,<3' pyarrow numba scipy requests scikit-learn threadpoolctl
+      - run: python run.py "${{ matrix.symbol }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: research-${{ matrix.symbol }}
+          path: out/
+          compression-level: 0
+          if-no-files-found: warn
