@@ -45,6 +45,8 @@ def manifest(symbol,kind):
     monthly.update({p:k for p,k in daily.items() if p[:7] not in monthly})
     return dict(sorted(monthly.items()))
 
+SOURCE_COVERAGE={}
+
 def read_archive(key,kind):
     if not period_of(key): raise ValueError("unsealed or unrecognized filename")
     for attempt in range(5):
@@ -76,7 +78,12 @@ def read_archive(key,kind):
                                 assert df.open_time.between(1,SEAL).all() and df.close_time.between(1,SEAL).all()
                                 assert (df.close_time-df.open_time==59999).all()
                             parts.append(df)
-                return pd.concat(parts,ignore_index=True),sha
+                joined=pd.concat(parts,ignore_index=True)
+                observed=["rate"] if kind=="fundingRate" else (["open","high","low","close","volume","quote_volume","trades","taker_buy_volume","taker_buy_quote"] if kind=="klines" else ["open","high","low","close"])
+                stamp=joined["ts" if kind=="fundingRate" else "close_time"]
+                if not stamp.is_unique or not stamp.is_monotonic_increasing:raise ValueError("Nonmonotonic archive")
+                SOURCE_COVERAGE[key]=[len(joined),int(joined[observed].notna().all(axis=1).sum()),int(stamp.iat[0]),int(stamp.iat[-1]),sha]
+                return joined,sha
         except (requests.RequestException,IOError):
             if attempt==4: raise
             time.sleep(2**attempt)

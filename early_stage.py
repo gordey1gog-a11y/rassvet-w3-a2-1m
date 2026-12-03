@@ -11,7 +11,7 @@ from feature_stage import compute
 from execution import replay
 
 EXITS=[("E1_g"+str(g),1,g,0) for g in (25,40,60)]+[("E2_flip",2,0,0),("E3_flow",3,0,0)]+[("E4_"+str(h),0,h,0) for h in (1,4,16,64)]+[(f"BE_T{t}_X{x}",4,t,x) for t in (30,50,100,200) for x in (16,20,30,50,100)]
-def replay_branches(symbol,b,f,rates,out,mark,legs):
+def replay_branches(symbol,b,f,rates,out,mark,legs,valuation_basis="settled_rate_times_last_closed_minute_mark",transfer=False):
     t=b.index.as_unit("ms").asi8
     op,hi,lo,cl=[b[k].to_numpy(dtype=float) for k in ("open","high","low","close")]
     valid=np.isfinite(np.stack([op,hi,lo,cl])).all(axis=0)&(lo>0)
@@ -21,13 +21,10 @@ def replay_branches(symbol,b,f,rates,out,mark,legs):
     rr=rates.rate.to_numpy(dtype=float)
     if not np.all(np.diff(rt)>0) or not np.isfinite(rr).all(): raise ValueError("invalid funding ledger")
     # Establish trustworthy epochs from successive actual settlements. Unknown gaps remain missing.
-    ix=np.searchsorted(rt,t,side="right")-1
     hours=rates.interval_hours.fillna(rates.index.to_series().diff().dt.total_seconds().div(3600).round()).fillna(8).to_numpy() if "interval_hours" in rates else np.full(len(rt),8.)
-    known=np.zeros(len(t),bool); epochs=np.zeros(len(rt),int)
+    epochs=np.zeros(len(rt),int)
     if len(rt):
         epochs=np.r_[0,np.cumsum(np.diff(rt)>(hours[1:]*3600000+60000))]
-        known=(ix>=0)&((t-rt[np.maximum(ix,0)])<=hours[np.maximum(ix,0)]*3600000+60000)
-    cov=np.where(known,epochs[np.maximum(ix,0)],-1) if len(rt) else np.full(len(t),-1)
     funding_mark=mark.reindex(rates.index).to_numpy(dtype=float)
     idx=b.index; v=f.volume_z.to_numpy(); flow=f.taker_imbalance.to_numpy(); fz=f.flow_z.to_numpy()
     prior_lo=b.low.shift().rolling(15).min().to_numpy(); prior_hi=b.high.shift().rolling(15).max().to_numpy()
@@ -35,11 +32,12 @@ def replay_branches(symbol,b,f,rates,out,mark,legs):
     reclaim=np.where(sweep_lo&~sweep_hi,1,np.where(sweep_hi&~sweep_lo,-1,0)).astype(np.int8)
     burst=np.where((v>=2)&(fz>=2)&(flow>0),1,np.where((v>=2)&(fz<=-2)&(flow<0),-1,0)).astype(np.int8)
     absorb=reclaim.copy()
-    absorb[(f.absorption_z.to_numpy()<2)|~np.isfinite(f.absorption_z.to_numpy())|(flow*reclaim>=0)]=0
+    absorb[(f.absorption_z.to_numpy()<2)|~np.isfinite(f.absorption_z.to_numpy())|~np.isfinite(flow)|(flow*reclaim>=0)]=0
     conditions={"H6_vol_flow":burst,"Sweep15_reclaim":reclaim,"Sweep15_absorption":absorb}
     first_q=(idx[0]+pd.DateOffset(months=12)).tz_localize(None).to_period("Q")
     start=first_q.start_time.tz_localize("UTC")
     if start<idx[0]+pd.DateOffset(months=12): start=(first_q+1).start_time.tz_localize("UTC")
+    if transfer:start=idx[0]
     folds=np.asarray(idx.tz_localize(None).to_period("Q").astype(str))
     complete_legs=legs[legs.complete_leg].sort_values("pivot_ts")
     lt=complete_legs.pivot_ts.to_numpy();le=complete_legs.next_pivot_ts.to_numpy(dtype=np.int64);ls=complete_legs.leg_bp.to_numpy(float);ld=complete_legs.side.to_numpy()
@@ -50,7 +48,7 @@ def replay_branches(symbol,b,f,rates,out,mark,legs):
         thesis=np.where(sign>0,prior_lo,prior_hi)
         if not len(pos): continue
         for exit_id,mode,a,cost_level in EXITS:
-            mat=replay(sign,pos,op,hi,lo,cl,t,flow,thesis,mode,a,cost_level,rt,rr,funding_mark,gaps,cov)
+            mat=replay(sign,pos,op,hi,lo,cl,t,flow,thesis,mode,a,cost_level,rt,rr,funding_mark,gaps,epochs,hours)
             keep=np.isfinite(mat[:,0]); p=pos[keep]; m=mat[keep]
             invalid.append([symbol,label,exit_id,len(pos),int(keep.sum()),int((mat[:,7]==7).sum()),int((mat[:,7]==8).sum()),int((keep&~np.isfinite(mat[:,4])).sum())])
             if not len(p): continue
@@ -63,7 +61,7 @@ def replay_branches(symbol,b,f,rates,out,mark,legs):
             else: df["capture_pct"]=np.nan
             df["holding_min"]=(df.exit_ts-df.entry_ts)/60000
             df["seal_clipped"]=df.exit_reason.eq("seal_clipped")
-            df["funding_basis"]="settled_rate_times_last_closed_minute_mark"
+            df["funding_basis"]=valuation_basis
             df["exit_config"]=exit_id
             df["calendar_day"]=idx[p].strftime("%Y-%m-%d")
             paired=df.net_bp.notna()

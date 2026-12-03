@@ -1,0 +1,127 @@
+name: Compact fold feature transport
+on:
+  workflow_dispatch:
+    inputs:
+      plan:
+        required: true
+      slots:
+        required: true
+      catalogue_run:
+        required: true
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.slots) }}
+      matrix:
+        include: ${{ fromJSON(inputs.plan) }}
+    env:
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.run }}
+          name: research-${{ matrix.coin }}
+          path: source
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.catalogue_run }}
+          name: catalogue-${{ matrix.coin }}
+          path: legacy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install 'numpy<2.3' 'pandas>=2.2,<3' pyarrow numba scipy requests scikit-learn
+      - run: python verify_mechanics.py
+      - if: matrix.coin == 'BTCUSDT'
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.catalogue_run }}
+          pattern: turns-*
+          path: all_turns
+      - if: matrix.coin == 'BTCUSDT'
+        run: python assemble_turns.py
+      - if: matrix.coin == 'BTCUSDT'
+        uses: actions/upload-artifact@v4
+        with:
+          name: all-turns-A2
+          path: all_outputs/
+          compression-level: 0
+          retention-days: 7
+      - run: python pack_mining.py "${{ matrix.coin }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pack-tables-${{ matrix.coin }}
+          path: |
+            packed/*/train_rank.parquet
+            packed/*/conditional_oos.parquet
+            packed/*/dictionary.json
+            packed/*/mark_receipts.csv
+            packed/*/physical_coverage.csv
+            packed/*/joint_prefix.parquet
+            packed/*/raw_prefix_receipts.csv
+            packed/*/H6_matched.parquet
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pack-${{ matrix.coin }}
+          path: packed/
+          compression-level: 0
+          retention-days: 7
+      - run: python replay_valued.py "${{ matrix.coin }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: valued-summary-${{ matrix.coin }}
+          path: |
+            valued/*/totals.csv
+            valued/*/coverage.csv
+            valued/*/daily.parquet
+            valued/*/paired_exits.csv
+            valued/*/H1_daily.parquet
+            valued/*/H1_frozen_targets.csv
+            valued/*/holding_quantiles.csv
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: valued-trades-${{ matrix.coin }}
+          path: valued/
+          retention-days: 7
+      - if: matrix.young != ''
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47021226025
+          name: research-${{ matrix.young }}
+          path: young_source
+      - if: matrix.young != ''
+        run: python young_reference.py "${{ matrix.young }}"
+      - if: matrix.young != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: transfer-summary-${{ matrix.young }}
+          path: |
+            transfer/*/transfer_metadata.json
+            transfer/*/totals.csv
+            transfer/*/coverage.csv
+            transfer/*/daily.parquet
+            transfer/*/mark_receipts.csv
+          retention-days: 7
+      - if: matrix.coin == 'BTCUSDT'
+        run: python assemble_fingerprints.py "${{ inputs.catalogue_run }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: matrix.coin == 'BTCUSDT'
+        uses: actions/upload-artifact@v4
+        with:
+          name: all-fingerprints-A2
+          path: global_fingerprints/
+          compression-level: 0
+          retention-days: 7
