@@ -25,7 +25,7 @@ def process(symbol):
     b=load(symbol,"klines",records)
     if b.empty: raise ValueError("zero eligible minute archives")
     rates=load(symbol,"fundingRate",records)
-    x=pd.read_csv("november.csv")
+    x=pd.concat([pd.read_csv("november.csv"),pd.read_csv("november_added.csv")],ignore_index=True) if Path("november_added.csv").exists() else pd.read_csv("november.csv")
     x=x[(x.symbol==symbol)&(x.status=="OK")]
     assert x.fundingTime.le(SEAL).all()
     if len(x):
