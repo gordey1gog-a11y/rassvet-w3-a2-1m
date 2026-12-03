@@ -1,0 +1,83 @@
+name: Catalogue and fingerprints
+on:
+  workflow_dispatch:
+    inputs:
+      plan:
+        required: true
+        type: string
+      phase:
+        type: choice
+        options: [early, catalogue, fingerprints]
+        required: true
+      slots:
+        required: true
+        type: string
+jobs:
+  analyse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.slots) }}
+      matrix:
+        include: ${{ fromJSON(inputs.plan) }}
+    env:
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.run }}
+          name: research-${{ matrix.coin }}
+          path: source
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tables-${{ matrix.coin }}
+          path: |
+            source/*/turn_statistics.csv
+            source/*/rollcall.csv
+            source/*/receipts.csv
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install 'numpy<2.3' 'pandas>=2.2,<3' pyarrow numba scipy requests scikit-learn
+      - if: inputs.phase == 'early'
+        run: python early_stage.py "${{ matrix.coin }}"
+      - if: inputs.phase == 'early'
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidence-${{ matrix.coin }}
+          path: |
+            early/*/totals.csv
+            early/*/coverage.csv
+            early/*/sweep_trace.csv
+            early/*/daily.parquet
+          retention-days: 7
+      - if: inputs.phase == 'early'
+        uses: actions/upload-artifact@v4
+        with:
+          name: early-${{ matrix.coin }}
+          path: early/
+          retention-days: 7
+      - if: inputs.phase == 'catalogue'
+        run: python catalogue.py "${{ matrix.coin }}"
+      - uses: actions/upload-artifact@v4
+        if: always() && inputs.phase == 'catalogue'
+        with:
+          name: coverage-${{ matrix.coin }}
+          path: |
+            catalog/*/catalogue_rollcall.csv
+            catalog/*/catalogue_variants.parquet
+            catalog/*/native_receipts.csv
+          if-no-files-found: warn
+          retention-days: 7
+      - if: inputs.phase == 'catalogue'
+        uses: actions/upload-artifact@v4
+        with:
+          name: catalogue-${{ matrix.coin }}
+          path: catalog/
+          compression-level: 0
+          retention-days: 7

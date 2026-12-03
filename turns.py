@@ -12,6 +12,8 @@ def scan(c,t,threshold):
         if t[j]-t[j-1]!=60000 or not np.isfinite(threshold[j]) or threshold[j]<=0 or c[j]<=0 or not np.isfinite(c[j]):
             h=j; l=j; trend=0; epoch+=1; continue
         r=threshold[j]
+        if not np.isfinite(c[h]) or not np.isfinite(c[l]) or c[h]<=0 or c[l]<=0:
+            h=j; l=j; trend=0; continue
         if trend>=0 and c[j]>=c[h]: h=j
         if trend<=0 and c[j]<=c[l]: l=j
         if trend<=0 and c[j]>=c[l]*(1+r):
